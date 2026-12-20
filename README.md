@@ -34,9 +34,11 @@ A scheduled tool reports its result. A scheduled assistant request asks for conf
 assistant replies need no other skill.
 
 You can also schedule a tool your assistant already has. With Wailing Wilma
-enabled, try “In five minutes, ask Wilma for her current engineering status.”
-This reports the latest readings Wilma already has. A timed quantum-fuel check
-requires a tool that can read current fuel.
+enabled and connected to the game, try “In five minutes, ask Wilma for a
+landing check.” Say **“Confirm timer”** if prompted. Wilma uses the readings
+available when the timer runs. If another skill speaks its own answer, Timers
+skips the extra summary. Silent mode mutes Timers’ own routine announcements.
+A scheduled skill can still speak.
 
 Timers missed while Wingman was closed are announced and listed; they never run silently on startup. Ask to run or cancel one.
 
