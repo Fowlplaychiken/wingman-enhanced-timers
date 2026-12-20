@@ -19,6 +19,7 @@ from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone, tzinfo
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional
+from urllib.parse import urlsplit
 from zipfile import ZipFile
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -40,6 +41,72 @@ FILE_VERSION = 1
 USER_ONLY_TOOLS = {"confirm_timer", "run_missed_timer"}
 ALERT_PREFIX = "ALERT, ALERT. "
 SOUND_OPTIONS = ", ".join(("voice", *SOUNDS))
+
+# Wingman's public Tools.invoke plays a nonempty instant response itself.
+# A local reader can also own audio and return only one of these two receipts.
+# Match the owner, operation and whole receipt. Never import another skill.
+_LOCAL_REPORTS = {
+    "Wilma played the requested readout locally. Do not repeat or infer its contents.",
+    "The local readout was interrupted. Do not repeat or infer its contents.",
+}
+_TIMER_REPLIES = {
+    "confirm_timer": ("Timer confirmation accepted.", r"confirm (?:the )?timer"),
+    "run_missed_timer": ("Missed timer handled; check its reported outcome.", r"run (?:the )?missed timer"),
+}
+
+
+def _handled_audio(name, result):
+    if getattr(result, "instant_response", None):
+        return True
+    text = getattr(result, "response", None)
+    return (getattr(result, "skill", None) == "WailingWilma"
+            and name in {"wilma_state", "wilma_explain"}
+            and isinstance(text, str) and text in _LOCAL_REPORTS)
+
+
+def _local_reply_supported(wingman):
+    """Only send a one-turn marker to a compatible, active local Waterfall."""
+    try:
+        config = wingman.config
+        provider = config.features.conversation_provider
+        if getattr(provider, "value", provider) != "local_llm":
+            return False
+        url = urlsplit(config.local_llm.endpoint)
+        if url.scheme != "http" or url.hostname not in {"127.0.0.1", "localhost", "::1"} or not url.port:
+            return False
+        tool = wingman.tools.describe("provider_fallback_status")
+        if tool.source != "ProviderFallback" or "local voice reply v1" not in tool.description:
+            return False
+        for skill in config.skills:
+            if skill.name == tool.source:
+                props = {p.id: p.value for p in skill.custom_properties}
+                return props.get("main_enabled", True) is True and url.port == props.get("listen_port")
+    except (ValueError, AttributeError, RuntimeError, KeyError, TypeError):
+        pass
+    return False
+
+
+def _timer_call(wingman, name, *, completed):
+    """Bind one plain confirmation to its original turn, never a mixed request."""
+    try:
+        user, assistant, result = wingman.conversation.history()[-3:]
+        call, = assistant.get("tool_calls") or ()
+        uid, question = call.get("id"), user.get("content")
+        reply, pattern = _TIMER_REPLIES[name]
+        if (user.get("role") != "user" or assistant.get("role") != "assistant"
+                or assistant.get("function_call") or call.get("type") != "function"
+                or call["function"].get("name") != name or not isinstance(uid, str) or not 0 < len(uid) <= 256
+                or result.get("role") != "tool" or result.get("tool_call_id") != uid
+                or result.get("name") != name or completed and result.get("content") != reply
+                or not isinstance(question, str) or not 0 < len(question) <= 256):
+            return None
+        spoken = " ".join(question.lower().split()).strip(" .!?,")
+        if not re.fullmatch(r"(?:please )?" + pattern + r"(?: please)?", spoken):
+            return None
+        fields = json.dumps([question, uid, name, reply], separators=(",", ":"))
+        return hashlib.sha256(fields.encode()).hexdigest()
+    except (ValueError, AttributeError, RuntimeError, KeyError, TypeError):
+        return None
 
 
 def alarm_preferences(alert_sound: str | None, reason: str | None) -> tuple[str | None, str | None]:
@@ -132,6 +199,7 @@ class EnhancedTimers(Skill):
         self._worker_loop = None
         self._worker_task = None
         self._stopping = False
+        self._audio_turn = None
         self._user_response = ContextVar("timer_user_response", default=False)
 
     # ------------------------------------------------------------ config
@@ -185,6 +253,15 @@ class EnhancedTimers(Skill):
         await super().unload()
 
     async def get_prompt(self) -> str | None:
+        turn = self._audio_turn
+        if turn:
+            name, digest, issued = turn
+            if (0 <= time.monotonic_ns() - issued < 5_000_000_000
+                    and _timer_call(self.wingman, name, completed=True) == digest):
+                done = "The scheduled tool handled its own audio. Do not repeat, infer or retry it."
+                if _local_reply_supported(self.wingman):
+                    return f"{done}\n[wingman-local-reply/v1 {issued} {digest}]"
+                return done
         prompt = await super().get_prompt()
         return (f"{prompt or ''}\n\nUse get_current_time for the real-world current time. "
                 "Use at_time for clock-time reminders and pass the user's timezone when specified. "
@@ -294,21 +371,23 @@ class EnhancedTimers(Skill):
         else:
             await self.wingman.tts.speak(text, priority=SpeechPriority.EVENT)
 
+    async def _play_cue(self, selected: str) -> bool:
+        if selected not in SOUNDS:
+            return False
+        file = Path(__file__).resolve().with_name("sounds") / f"{selected}.wav"
+        try:
+            if not file.is_file():
+                raise FileNotFoundError(file.name)
+            await self.wingman.audio.play(AudioFile(path=str(file.parent), name=file.name), volume=0.65)
+            await asyncio.sleep(SOUNDS[selected].duration)
+            return True
+        except Exception as error:
+            self.log.error(f"Timer sound '{selected}' unavailable: {error}", server_only=True)
+            return False
+
     async def _announce_alarm(self, timer: dict, text: str, *, cue: bool = True) -> None:
-        if cue and not timer["silent"]:
-            selected = timer.get("alert_sound", "voice")
-            if selected in SOUNDS:
-                file = Path(__file__).resolve().with_name("sounds") / f"{selected}.wav"
-                try:
-                    if not file.is_file():
-                        raise FileNotFoundError(file.name)
-                    await self.wingman.audio.play(AudioFile(path=str(file.parent), name=file.name), volume=0.65)
-                    await asyncio.sleep(SOUNDS[selected].duration)
-                except Exception as error:
-                    self.log.error(f"Timer sound '{selected}' unavailable: {error}", server_only=True)
-                    text = ALERT_PREFIX + text
-            else:
-                text = ALERT_PREFIX + text
+        if cue and not timer["silent"] and not await self._play_cue(timer.get("alert_sound", "voice")):
+            text = ALERT_PREFIX + text
         await self._say(text)
 
     def _plain(self, epoch: float, zone_name: str | None = None) -> str:
@@ -604,12 +683,12 @@ class EnhancedTimers(Skill):
                 t["deadline"] = self.clock() + max(1, float(self._prop("confirm_window_seconds", 60)))
                 self._save()
                 return "Missed request queued until Wingman finishes answering; you can still cancel it."
-        token = self._user_response.set(True)
+        token = self._user_response.set("run_missed_timer")
         try:
             executed = await self._execute(t, self.clock())
         finally:
             self._user_response.reset(token)
-        return "Missed timer handled; check its reported outcome." if executed else "That timer is no longer available."
+        return _TIMER_REPLIES["run_missed_timer"][0] if executed else "That timer is no longer available."
 
     @tool(description="Confirm a timer that is waiting to press keys or run a stored request, when the player says 'confirm timer'.")
     async def confirm_timer(self, id: str = "") -> str:
@@ -628,7 +707,7 @@ class EnhancedTimers(Skill):
                 t["state"] = "confirmed"
                 self._save()
                 return "Stored request confirmed and queued until Wingman finishes answering; you can still cancel it."
-        token = self._user_response.set(True)
+        token = self._user_response.set("confirm_timer")
         try:
             if expired:
                 await self._skip(t, now)
@@ -636,7 +715,7 @@ class EnhancedTimers(Skill):
             executed = await self._execute(t, now)
         finally:
             self._user_response.reset(token)
-        return "Timer confirmation accepted." if executed else "That timer is no longer available."
+        return _TIMER_REPLIES["confirm_timer"][0] if executed else "That timer is no longer available."
 
     # ---------------------------------------------------------- engine
     async def tick(self) -> None:
@@ -735,8 +814,24 @@ class EnhancedTimers(Skill):
             elif a["type"] == "prompt":
                 await self._run_prompt(str(a["args"].get("request", "")), notice, cue=cue)
             else:
+                # Unconfirmed tools can speak inside invoke(). Play a selected
+                # sound first. Confirmation already played it for protected tools.
+                if cue and not silent and notice.get("alert_sound") in SOUNDS:
+                    if not await self._play_cue(notice["alert_sound"]):
+                        notice["alert_sound"] = "voice"
+                    else:
+                        cue = False
+                    if self._stopping:
+                        self.log.info("Timer tool skipped during shutdown.")
+                        return False
+                owner = self._user_response.get()
+                binding = _timer_call(self.wingman, owner, completed=False) if owner else None
                 result = await self.wingman.tools.invoke(a["name"], a["args"])
-                response = getattr(result, "instant_response", None) or getattr(result, "response", None)
+                if _handled_audio(a["name"], result):
+                    if binding:
+                        self._audio_turn = (owner, binding, time.monotonic_ns())
+                    return True
+                response = getattr(result, "response", None)
                 if not silent:
                     outcome = (await self._summarize(a, str(response)) if response else
                                f"{self._label(notice)} ran, but it returned no outcome.")

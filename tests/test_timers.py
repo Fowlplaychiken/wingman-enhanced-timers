@@ -135,6 +135,155 @@ def test_missed_timer_announced_not_run_until_asked(tmp_path):
     run(go())
 
 
+_PLAYED = "Wilma played the requested readout locally. Do not repeat or infer its contents."
+_INTERRUPTED = "The local readout was interrupted. Do not repeat or infer its contents."
+
+
+@pytest.mark.parametrize("owner,tool,response,instant", [
+    ("WailingWilma", "wilma_state", _PLAYED, ""),
+    ("WailingWilma", "wilma_state", _INTERRUPTED, ""),
+    ("WailingWilma", "wilma_explain", _PLAYED, ""),
+    ("AnotherSkill", "check_cargo", "A full private tool payload", "Your hold is full."),
+    (None, "execute_command", "Executed", "Already played by Wingman."),
+])
+def test_confirmed_tool_that_handles_audio_is_never_narrated_again(
+        tmp_path, owner, tool, response, instant):
+    async def go():
+        c = [T0]
+        s = make(tmp_path, c)
+        requests = []
+
+        async def invoke(name, args):
+            s.wingman.invoked.append(name)
+            if instant:
+                await s.wingman.tts.speak(instant)  # Core plays this before returning
+            return SimpleNamespace(skill=owner, response=response, instant_response=instant)
+
+        async def summarize(*args, **kwargs):
+            requests.append(args)
+            return "This would be a second answer."
+
+        s.wingman.tools.invoke = invoke
+        s.wingman.ai.generate = summarize
+        await s.set_timer(tool, '{"command_name":"Check"}' if tool == "execute_command" else "{}", delay=5,
+                          reason="departure")
+        c[0] += 5
+        await s.tick()
+        assert len(s.wingman.spoken) == 1 and "departure" in s.wingman.spoken[0]
+        await s.confirm_timer()
+        await s.confirm_timer()
+        assert s.wingman.invoked == [tool] and not s.timers
+        assert not requests
+        assert s.wingman.spoken[1:] == ([instant] if instant else [])
+    run(go())
+
+
+@pytest.mark.parametrize("owner,tool,response", [
+    ("WailingWilma", "wilma_state", "The local readout stopped or the selected audio output was unavailable."),
+    ("WailingWilma", "wilma_status", "No instruments connected."),
+    ("WailingWilma", "wilma_state", _PLAYED + " Warning!"),
+    ("AnotherSkill", "wilma_state", _PLAYED),
+    ("AnotherSkill", "check_cargo", "Cargo bay full."),
+])
+def test_timed_results_still_announce_failures_and_ordinary_text(tmp_path, owner, tool, response):
+    async def go():
+        c = [T0]
+        s = make(tmp_path, c, unconfirmed_tools=tool)
+
+        async def invoke(*_):
+            return SimpleNamespace(skill=owner, response=response, instant_response="")
+
+        s.wingman.tools.invoke = invoke
+        await s.set_timer(tool, delay=5)
+        c[0] += 5
+        await s.tick()
+        assert s.wingman.spoken == ["ALERT, ALERT. " + response]
+    run(go())
+
+
+@pytest.mark.parametrize("name,words", [("confirm_timer", "Confirm timer."),
+                                       ("run_missed_timer", "Please run the missed timer.")])
+def test_only_the_exact_completed_timer_turn_can_end_locally(tmp_path, name, words):
+    async def go():
+        c = [T0]
+        s = make(tmp_path, c)
+        await s.set_timer("wilma_state", '{"category":"landing check"}', delay=5)
+        c[0] += 10
+        if name == "confirm_timer":
+            await s.tick()
+        else:
+            await s.load_and_announce()
+        tid = next(iter(s.timers))
+        call = {"id": "call-a", "type": "function", "function": {"name": name}}
+        result = {"role": "tool", "name": name, "tool_call_id": call["id"], "content": "Loading.."}
+        messages = [{"role": "user", "content": words}, {"role": "assistant", "tool_calls": [call]}, result]
+        s.wingman.conversation.history = lambda: messages
+
+        async def invoke(*_):
+            return SimpleNamespace(skill="WailingWilma", response=_PLAYED, instant_response="")
+
+        s.wingman.tools.invoke = invoke
+        reply = await getattr(s, name)(tid)
+        assert "handled its own audio" not in await s.get_prompt()
+        result["content"] = reply
+        assert "handled its own audio" in await s.get_prompt()
+        assert "[wingman-local-reply" not in await s.get_prompt()
+        s.wingman.tools.describe = lambda _: SimpleNamespace(source="ProviderFallback", description="local voice reply v1")
+        s.wingman.config = SimpleNamespace(
+            features=SimpleNamespace(conversation_provider="local_llm"),
+            local_llm=SimpleNamespace(endpoint="http://127.0.0.1:4141/v1"),
+            skills=[SimpleNamespace(name="ProviderFallback", custom_properties=[
+                SimpleNamespace(id="listen_port", value=4141)])])
+        matched = await s.get_prompt()
+        assert "[wingman-local-reply/v1 " in matched and _PLAYED not in matched
+        s.wingman.config.local_llm.endpoint = "http://example.org:4141/v1"
+        assert "[wingman-local-reply" not in await s.get_prompt()
+        s.wingman.config.local_llm.endpoint = "http://127.0.0.1:4141/v1"
+        messages[0]["content"] += " And what's my next task?"
+        assert "handled its own audio" not in await s.get_prompt()
+        messages[0]["content"] = words
+        call["id"] = result["tool_call_id"] = "different"
+        assert "handled its own audio" not in await s.get_prompt()
+        call["id"] = result["tool_call_id"] = "call-a"
+        messages[1]["tool_calls"].append(dict(call))
+        assert "handled its own audio" not in await s.get_prompt()
+        messages[1]["tool_calls"].pop()
+        n, digest, clock = s._audio_turn
+        s._audio_turn = n, digest, clock - 5_000_000_000
+        assert "handled its own audio" not in await s.get_prompt()
+    run(go())
+
+
+@pytest.mark.parametrize("silent", [False, True])
+def test_tool_with_own_voice_keeps_the_requested_chime_once(tmp_path, monkeypatch, silent):
+    from enhanced_timers import main
+
+    monkeypatch.setattr(main.Path, "is_file", lambda self: self.name.endswith(".wav"))
+
+    async def go():
+        c = [T0]
+        s = make(tmp_path, c, unconfirmed_tools="wilma_state")
+        events = []
+
+        async def play(file, volume):
+            events.append(file.name)
+
+        async def invoke(*_):
+            events.append("instrument report")
+            return SimpleNamespace(skill="WailingWilma", response=_PLAYED, instant_response="")
+
+        s.wingman.tools.invoke = invoke
+        s.wingman.audio.play = play
+        await s.set_timer("wilma_state", delay=5, silent=silent, alert_sound="chime")
+        c[0] += 5
+        await s.tick()
+        await s.tick()
+        assert events == (["instrument report"] if silent else ["chime.wav", "instrument report"])
+        assert s.wingman.spoken == []
+
+    run(go())
+
+
 def test_key_tool_asks_first_then_runs_once_on_confirm(tmp_path):
     async def go():
         c = [T0]; s = make(tmp_path, c)
