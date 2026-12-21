@@ -31,6 +31,13 @@ from skills.skill_base import Skill, tool
 
 from .alarm_sounds import SOUNDS
 
+try:
+    import sc_panel_link_v1
+except ModuleNotFoundError as error:
+    if error.name != "sc_panel_link_v1":
+        raise
+    from . import sc_panel_link_v1  # source checkout
+
 if TYPE_CHECKING:
     from api.interface import SettingsConfig, SkillConfig
     from wingmen.wingman_context import WingmanContext
@@ -200,6 +207,7 @@ class EnhancedTimers(Skill):
         self._worker_task = None
         self._stopping = False
         self._audio_turn = None
+        self._detach_panel = lambda: None
         self._user_response = ContextVar("timer_user_response", default=False)
 
     # ------------------------------------------------------------ config
@@ -235,8 +243,11 @@ class EnhancedTimers(Skill):
         if self._thread is None:
             self.active = False
             raise RuntimeError("Timer worker could not start.")
+        self._detach_panel = sc_panel_link_v1.attach(self.wingman, "timers", self._panel_reading)
 
     async def unload(self) -> None:
+        self._detach_panel()
+        self._detach_panel = lambda: None
         with self._lock:
             self.active = False
             self._stopping = True
@@ -567,6 +578,15 @@ class EnhancedTimers(Skill):
             self.timers[timer["id"]] = timer
             self._save()
         return f"Timer set with id {timer['id']}. {spoken}\n\n{await self.get_timer_status()}"
+
+    async def _panel_reading(self) -> str:
+        """Quiet, bounded display projection. No timer names or action data."""
+        with self._lock:
+            now = self.clock()
+            pending = [t["due"] for t in self.timers.values() if t["state"] == "pending"]
+            remaining = max(0, math.ceil(min(pending) - now)) if pending else None
+            return json.dumps({"v": 1, "count": len(self.timers), "remaining_s": remaining},
+                              separators=(",", ":"))
 
     @tool(description="List timers: pending, missed, awaiting confirmation, or confirmed and waiting for Wingman to finish answering. Keep IDs to yourself.")
     async def get_timer_status(self) -> list[dict]:

@@ -1,7 +1,7 @@
 module: skills.enhanced_timers.main
 name: EnhancedTimers
 api_version: 3
-version: 0.1.5
+version: 0.1.6
 display_name: Enhanced Timers
 author: Star Citizen Computer project
 description:
