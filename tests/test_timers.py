@@ -13,6 +13,9 @@ import yaml
 from enhanced_timers.main import EnhancedTimers, parse_at_time
 
 
+ASSISTANT = "Flight & Ops"
+
+
 @pytest.fixture(autouse=True)
 def core_api(monkeypatch):
     """Every test uses loopback transport in memory; never contact a real Core."""
@@ -23,7 +26,7 @@ def core_api(monkeypatch):
         if request.url.path == "/configs":
             return httpx.Response(200, json={"current_config_dir": {"name": "Test Profile"}})
         if request.url.path == "/config":
-            return httpx.Response(200, json={"config": {"wingmen": {} if state["missing"] else {"Starbuck": {}}}})
+            return httpx.Response(200, json={"config": {"wingmen": {} if state["missing"] else {ASSISTANT: {}}}})
         assert request.url.path == "/send-text-to-wingman"
         if state["timeout"]:
             raise httpx.ReadTimeout("test response lost", request=request)
@@ -37,7 +40,7 @@ def core_api(monkeypatch):
 
 class Fake:
     def __init__(self):
-        self.name = "Starbuck"
+        self.name = ASSISTANT
         self.spoken, self.invoked, self.processed = [], [], []
         self.tools = SimpleNamespace(has=lambda n: True, invoke=self._invoke)
         self.commands = SimpleNamespace(get=lambda n: None)
@@ -346,7 +349,7 @@ def test_prompt_asks_first_then_submits_one_full_turn(tmp_path, core_api):
         assert s.wingman.spoken[-1].startswith("Stored request submitted")
         posts = [r for r in core_api["calls"] if r.method == "POST"]
         assert len(posts) == 1
-        assert posts[0].content == b"text=check+fuel&wingman_name=Starbuck"
+        assert posts[0].content == b"text=check+fuel&wingman_name=Flight+%26+Ops"
         assert str(posts[0].url) == "http://127.0.0.1:49111/send-text-to-wingman"
     run(go())
 
