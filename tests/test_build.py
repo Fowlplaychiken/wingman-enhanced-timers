@@ -18,7 +18,8 @@ def test_package_contains_only_skill_and_docs_with_matching_manifest(tmp_path, m
         module = "enhanced_timers_v" + manifest["version"].replace(".", "_")
         dependency = f"dependencies/{module}"
         expected = {"main.py", "__init__.py", "default_config.yaml", "README.md", "LICENSE"}
-        expected.add("dependencies/sc_panel_link_v1.py")
+        expected.update({"dependencies/sc_panel_link_v1.py", "logo.png", "docs/usage.md",
+                         "assets/timer-quicklook.svg"})
         expected |= {f"{dependency}/{name}" for name in ("__init__.py", "timezones.whl", "alarm_sounds.py", "main.py")}
         expected |= {f"{dependency}/sounds/{name}.wav" for name in SOUNDS}
         assert names == {"enhanced_timers/" + name for name in expected | {"manifest.json"}}
