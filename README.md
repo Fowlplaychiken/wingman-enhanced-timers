@@ -13,6 +13,10 @@ Reminders that survive a Wingman restart, spoken alarms, and scheduled assistant
 
 Requires Wingman AI 3.2.14 or later and its public v3 skills API. Existing stock timers cannot be imported because stock Wingman keeps them only in memory; finish or cancel those before switching. Keep the previous skill version for rollback.
 
+## Optional VerseMFD display
+
+Use [Wingman Navigation](https://github.com/Fowlplaychiken/SC-VerseMFD-Wingman-Module) 0.1.7 or later on the same pilot. Turn on **Tablet controls** to see your next countdown and total saved timers, including missed reminders. The panel updates automatically. Names, IDs and scheduled requests stay private. You can use timers without VerseMFD.
+
 ## What you can say
 
 - “In ten minutes, remind me to check the refinery.”
