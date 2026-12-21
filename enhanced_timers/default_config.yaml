@@ -1,9 +1,9 @@
 module: skills.enhanced_timers.main
 name: EnhancedTimers
 api_version: 3
-version: 0.1.6
+version: 0.1.7
 display_name: Enhanced Timers
-author: Star Citizen Computer project
+author: Fowlplaychiken
 description:
   en: Persistent alarms and reminders with optional sounds, clock times, and confirmation before input commands. Use instead of the stock Timer skill.
 tags:

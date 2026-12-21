@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-label="Enhanced Timers">
+  <defs>
+    <linearGradient id="face" x2="0" y2="1">
+      <stop stop-color="#193149"/><stop offset="1" stop-color="#091521"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#face)" stroke="#365064" stroke-width="2"/>
+  <circle cx="64" cy="64" r="47" fill="none" stroke="#344d61" stroke-width="3"/>
+  <g stroke="#65cffc" stroke-linecap="round" fill="none">
+    <path d="M19 51A47 47 0 0 1 52 19m24 90a47 47 0 0 0 33-32" stroke-width="4"/>
+    <path d="M64 15v6m0 86v6M15 64h6m86 0h6" stroke-width="3"/>
+  </g>
+  <g>
+    <path d="M57 29h14m-7 0v6m26 3-5 6" fill="none" stroke="#65cffc" stroke-width="5" stroke-linecap="round"/>
+    <circle cx="64" cy="67" r="27" fill="none" stroke="#ecf9ff" stroke-width="5"/>
+    <path d="M64 47a20 20 0 0 1 17.32 30L64 67z" fill="#65cffc" fill-opacity=".4"/>
+    <path d="M64 50v17l14 8" fill="none" stroke="#65cffc" stroke-width="5" stroke-linecap="round"/>
+    <circle cx="64" cy="67" r="4" fill="#ecf9ff"/>
+  </g>
+</svg>
