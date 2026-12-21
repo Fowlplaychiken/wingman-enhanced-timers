@@ -39,6 +39,7 @@ def build(destination: Path) -> dict:
         f"{dependency}/main.py": (source / "main.py").read_bytes(),
         f"{dependency}/timezones.whl": timezones,
         f"{dependency}/alarm_sounds.py": (source / "alarm_sounds.py").read_bytes(),
+        "dependencies/sc_panel_link_v1.py": (source / "sc_panel_link_v1.py").read_bytes(),
         **{f"{dependency}/sounds/{name}.wav": render_wav(sound) for name, sound in SOUNDS.items()},
     }
     manifest = {
