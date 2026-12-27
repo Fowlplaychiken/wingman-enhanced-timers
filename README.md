@@ -8,6 +8,8 @@ Ask the [Wingman AI](https://www.wingman-ai.com) voice assistant to set a remind
 
 ## Install
 
+**Using VerseMFD?** The [Windows panel setup](https://github.com/Fowlplaychiken/SC-VerseMFD-Wingman-Module#connect-the-panels) includes Enhanced Timers. If you used that ZIP, skip the separate download and finish any existing timers before switching timer skills in step 3.
+
 1. Under **Assets**, download the ZIP whose name starts with `enhanced_timers-`. Finish or cancel any stock timers first. They won’t transfer.
 2. Quit Wingman completely. Extract the `enhanced_timers` folder into Wingman’s `custom_skills` folder. On Windows, open `%APPDATA%\ShipBit\WingmanAI\custom_skills`.
 3. Reopen Wingman. In your assistant’s skills, disable **Timer**, then enable **Enhanced Timers**. They share command names.
@@ -26,4 +28,6 @@ Wingman asks before running input commands and, by default, scheduled requests. 
 
 ## Optional tablet display
 
-Enable [Wingman Navigation](https://github.com/Fowlplaychiken/SC-VerseMFD-Wingman-Module) for the same assistant and turn on **Tablet controls**. VerseMFD shows the next countdown and total saved timers. Timer names and requests stay private.
+Enable **Wingman Navigation & Tablet Controls** on the same assistant as **Enhanced Timers**. Turn on **Tablet controls** and save. In **VerseMFD → Add-ons → Modules**, allow **Wingman Controls**. Ask Wingman **“Check tablet controls.”**
+
+VerseMFD shows the next countdown and total saved timers. Timer names and requests stay private.
