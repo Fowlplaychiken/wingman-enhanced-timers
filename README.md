@@ -22,7 +22,9 @@ Ask the [Wingman AI](https://www.wingman-ai.com) voice assistant to set a remind
 - “List my timers.”
 - “Cancel the refinery timer.”
 
-Wingman announces missed timers when it reopens. Say **“Run missed timer”** or cancel the timer.
+Wingman announces missed timers when it reopens. Say **“Run missed timer”** or cancel the timer. If speech is unavailable, the notice stays pending for the next start. Missed actions wait for you.
+
+Reconnecting a panel keeps the same countdown. If another program has locked the saved timers file, close that program and reopen Wingman. Your timers stay in place.
 
 Wingman asks before running input commands and, by default, scheduled requests. Say **“Confirm timer”** only when you want the action to run.
 

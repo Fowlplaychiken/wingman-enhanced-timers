@@ -619,6 +619,94 @@ class ThreadedFake(Fake):
         return worker
 
 
+def test_panel_reconnect_and_restart_keep_one_timer_and_one_worker(tmp_path):
+    from enhanced_timers.main import sc_panel_link_v1
+
+    async def go():
+        clock = [T0]
+        w = ThreadedFake()
+        s = make(tmp_path, clock, w, poll_seconds=0.2)
+        async def panel():
+            return await sc_panel_link_v1.sample(w, "timers")
+
+        await s.prepare()
+        worker = s._thread
+        try:
+            await s.set_timer("remind_me", '{"message":"private refinery check"}', delay=120)
+            clock[0] += 60
+            await s.prepare()
+            assert s._thread is worker
+            for _ in range(3):
+                assert json.loads(await panel()) == {"v": 1, "count": 1, "remaining_s": 60}
+        finally:
+            await s.unload()
+            worker.join(1)
+        assert await panel() is None
+        restarted = make(tmp_path, clock, w, poll_seconds=0.2)
+        await restarted.prepare()
+        try:
+            clock[0] += 59.5
+            assert json.loads(await panel())["remaining_s"] == 1
+            clock[0] += .5
+            await asyncio.gather(restarted.tick(), restarted.tick())
+            assert len(w.spoken) == 1 and "private refinery check" in w.spoken[0]
+            assert json.loads(await panel()) == {"v": 1, "count": 0, "remaining_s": None}
+        finally:
+            await restarted.unload()
+        await make(tmp_path, clock, w).load_and_announce()
+        assert len(w.spoken) == 1
+
+    run(go())
+
+
+def test_failed_missed_notice_survives_without_running_the_action(tmp_path):
+    async def go():
+        clock = [T0]
+        previous = make(tmp_path, clock)
+        await previous.set_timer("some_tool", "{}", delay=5)
+        await previous.set_timer("remind_me", '{"message":"upcoming"}', delay=60)
+        clock[0] += 6
+        cold = make(tmp_path, clock, ThreadedFake(), poll_seconds=0.2)
+        async def unavailable(*args, **kwargs):
+            raise RuntimeError("voice unavailable")
+        cold.wingman.tts.speak = unavailable
+        await cold.prepare()
+        try:
+            assert cold.active
+            assert json.loads(await cold._panel_reading())["remaining_s"] == 54
+        finally:
+            await cold.unload()
+        recovered = make(tmp_path, clock)
+        await recovered.load_and_announce()
+        await recovered.tick()
+        assert len(recovered.wingman.spoken) == 1
+        assert "upcoming" not in recovered.wingman.spoken[0]
+        assert not cold.wingman.invoked and not recovered.wingman.invoked
+        again = make(tmp_path, clock)
+        await again.load_and_announce()
+        assert not again.wingman.spoken and not again.wingman.invoked
+
+    run(go())
+
+
+def test_transient_storage_error_leaves_the_file_in_place(tmp_path, monkeypatch):
+    clock = [T0]
+    s = make(tmp_path, clock)
+    run(s.set_timer("remind_me", '{"message":"check"}', delay=30))
+    path = tmp_path / "t.json"
+    original = path.read_bytes()
+    with monkeypatch.context() as m:
+        def busy(*args, **kwargs):
+            raise PermissionError("file busy")
+        m.setattr("enhanced_timers.main.open", busy, raising=False)
+        with pytest.raises(PermissionError):
+            run(make(tmp_path, clock).load_and_announce())
+    assert path.read_bytes() == original
+    recovered = make(tmp_path, clock)
+    run(recovered.load_and_announce())
+    assert len(recovered.timers) == 1
+
+
 def test_worker_survives_caller_loop_and_unload_awaits_owned_thread(tmp_path):
     s = make(tmp_path, [T0], ThreadedFake(), poll_seconds=0.05)
     run(s.prepare())  # the assistant turn's loop now closes

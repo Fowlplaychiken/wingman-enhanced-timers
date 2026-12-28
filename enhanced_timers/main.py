@@ -199,7 +199,7 @@ class EnhancedTimers(Skill):
         self.clock = time.time
         self.active = False
         self.gaps: list[str] = []
-        self._announced_load = False
+        self._preparing = False
         self.dry_run_log: list[dict] = []
         self._lock = threading.RLock()
         self._thread = None
@@ -235,22 +235,40 @@ class EnhancedTimers(Skill):
 
     # ------------------------------------------------------- lifecycle
     async def prepare(self) -> None:
-        await super().prepare()
-        await self.load_and_announce()
-        self._stopping = False
-        self.active = True
-        self._thread = self.wingman.run_in_thread(self.start_timer_worker)
-        if self._thread is None:
-            self.active = False
-            raise RuntimeError("Timer worker could not start.")
-        self._detach_panel = sc_panel_link_v1.attach(self.wingman, "timers", self._panel_reading)
+        with self._lock:
+            if self.active or self._preparing:
+                return
+            if self._thread is not None and self._thread.is_alive():
+                raise RuntimeError("The previous timer worker is still stopping.")
+            self._preparing = True
+            self._stopping = False
+        try:
+            await super().prepare()
+            await self.load_and_announce()
+            with self._lock:
+                if self._stopping:
+                    return
+                self._detach_panel = sc_panel_link_v1.attach(self.wingman, "timers", self._panel_reading)
+                self.active = True
+                try:
+                    self._thread = self.wingman.run_in_thread(self.start_timer_worker)
+                    if self._thread is None:
+                        raise RuntimeError("Timer worker could not start.")
+                except Exception:
+                    self.active = False
+                    self._detach_panel()
+                    self._detach_panel = lambda: None
+                    raise
+        finally:
+            with self._lock:
+                self._preparing = False
 
     async def unload(self) -> None:
-        self._detach_panel()
-        self._detach_panel = lambda: None
         with self._lock:
             self.active = False
             self._stopping = True
+            self._detach_panel()
+            self._detach_panel = lambda: None
             loop, task = self._worker_loop, self._worker_task
         if loop is not None and task is not None:
             try:
@@ -327,10 +345,8 @@ class EnhancedTimers(Skill):
                 and (t["state"] != "confirmed" or a["type"] == "prompt"))
 
     def _load(self) -> str | None:
-        """Load the file. Returns a notice to speak if it was unreadable."""
+        """Quarantine invalid data only. A busy or inaccessible file must stay in place."""
         path = self._path()
-        if not os.path.exists(path):
-            return None
         try:
             with open(path, encoding="utf-8") as f:
                 data = json.load(f)
@@ -340,12 +356,11 @@ class EnhancedTimers(Skill):
                     or len({t["id"] for t in items}) != len(items)):
                 raise ValueError("Invalid saved timer schema or version")
             self.timers = {t["id"]: t for t in items}
-        except (OSError, ValueError, KeyError, TypeError):
+        except FileNotFoundError:
             self.timers = {}
-            try:
-                os.replace(path, path + ".bad")
-            except OSError:
-                pass
+        except (ValueError, KeyError, TypeError):
+            os.replace(path, path + ".bad")
+            self.timers = {}
             return "Your saved timers file could not be read. I kept a copy and started with no timers."
         return None
 
@@ -357,7 +372,6 @@ class EnhancedTimers(Skill):
             if t["state"] in {"awaiting", "confirmed"} or (t["state"] == "pending" and t["due"] <= now):
                 t["state"] = "missed"
             if t["state"] == "missed" and not t.get("announced"):
-                t["announced"] = True
                 missed.append(t)
         if self.timers:
             self._save()
@@ -368,10 +382,21 @@ class EnhancedTimers(Skill):
                 f"{self._label(t)} (was due {self._plain(t['due'], t.get('time_zone'))})"
                 for t in missed
             )
-            await self._say(
-                f"{len(missed)} timer{'s' if len(missed) != 1 else ''} came due while Wingman was "
-                f"closed and did not run: {names}. Say run missed timer to run one, or cancel it."
-            )
+            try:
+                await self._say(
+                    f"{len(missed)} timer{'s' if len(missed) != 1 else ''} came due while Wingman was "
+                    f"closed and did not run: {names}. Say run missed timer to run one, or cancel it."
+                )
+            except Exception:
+                self.log.error("Missed timer notice is pending. Future timers remain scheduled.", server_only=True)
+                return
+            # A cold speech service can fail. Keep the missed notice until speech returns,
+            # without reviving a timer the user cancelled while it was being announced.
+            with self._lock:
+                for timer in missed:
+                    if self.timers.get(timer["id"]) is timer and timer["state"] == "missed":
+                        timer["announced"] = True
+                self._save()
 
     # ---------------------------------------------------------- helpers
     async def _say(self, text: str) -> None:
